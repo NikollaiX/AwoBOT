@@ -264,29 +264,45 @@ async def get_usage_totals(chat_id: int):
 
 
 async def call_gemini(model_name: str, contents: list, chat_id: int, session_id: int, use_search: bool = False) -> str:
-    """Общий вызов Gemini. Поиск в интернете — опционально (своя, урезанная квота)."""
-    try:
-        config = None
-        if use_search:
-            config = genai_types.GenerateContentConfig(
-                tools=[{"google_search": {}}]
-            )
-
-        resp = await client.aio.models.generate_content(
-            model=model_name,
-            contents=contents,
-            config=config,
+    """Общий вызов Gemini. Поиск в интернете — опционально (своя, урезанная квота).
+    На временные ошибки (503 перегрузка, 429 рейтлимит) делаем несколько попыток
+    с увеличивающейся паузой — это стандартная рекомендация Google для таких ошибок."""
+    config = None
+    if use_search:
+        config = genai_types.GenerateContentConfig(
+            tools=[{"google_search": {}}]
         )
-        answer = resp.text or "(пустой ответ)"
-        usage = getattr(resp, "usage_metadata", None)
-        if usage is not None:
-            input_tokens = getattr(usage, "prompt_token_count", 0) or 0
-            output_tokens = getattr(usage, "candidates_token_count", 0) or 0
-            await save_usage(chat_id, session_id, model_name, input_tokens, output_tokens)
-    except Exception as e:
-        log.exception("Gemini request failed")
-        answer = f"Ошибка при обращении к Gemini: {e}"
-    return answer
+
+    retry_delays = [2, 5, 10]  # секунды между попытками
+    last_error = None
+
+    for attempt, delay in enumerate([0] + retry_delays):
+        if delay:
+            await asyncio.sleep(delay)
+        await bot.send_chat_action(chat_id, "typing")
+        try:
+            resp = await client.aio.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=config,
+            )
+            answer = resp.text or "(пустой ответ)"
+            usage = getattr(resp, "usage_metadata", None)
+            if usage is not None:
+                input_tokens = getattr(usage, "prompt_token_count", 0) or 0
+                output_tokens = getattr(usage, "candidates_token_count", 0) or 0
+                await save_usage(chat_id, session_id, model_name, input_tokens, output_tokens)
+            return answer
+        except Exception as e:
+            last_error = e
+            err_text = str(e)
+            is_transient = "503" in err_text or "429" in err_text or "UNAVAILABLE" in err_text
+            if not is_transient:
+                break  # не транзиентная ошибка — нет смысла повторять
+            log.warning("Gemini transient error (attempt %d): %s", attempt + 1, err_text)
+
+    log.exception("Gemini request failed after retries", exc_info=last_error)
+    return f"Гугл перегружен (модель временно недоступна). Попробуй через минуту, или смени модель через /model.\n\nОшибка: {last_error}"
 
 
 async def download_telegram_file(file_id: str) -> bytes:
