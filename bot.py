@@ -28,7 +28,7 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 
 # --- НАСТРОЙКИ ВАЙТЛИСТА ---
 # Впиши сюда свой ник и ники друзей (БЕЗ знака @)
-ALLOWED_USERNAMES = ["NikollaiX", "твой_друг"]
+ALLOWED_USERNAMES = ["KolyaXX", "Kristy182", "kristy_py"]
 
 # Глобальный фильтр: бот будет игнорировать всех, кого нет в списке
 # Если у человека нет юзернейма, он тоже не пройдет.
