@@ -27,11 +27,10 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 # key -> (model id, label показанный пользователю)
 MODELS = {
     "flash_lite": ("gemini-2.5-flash-lite", "Flash-Lite (быстро, бесплатно)"),
-    "flash": ("gemini-3-flash", "3 Flash"),
     "flash35": ("gemini-3.5-flash", "3.5 Flash"),
     "pro": ("gemini-3.1-pro", "3.1 Pro (платно)"),
 }
-DEFAULT_MODEL_KEY = "flash"
+DEFAULT_MODEL_KEY = "flash35"
 
 # ориентировочная цена за 1М токенов (input, output), USD.
 PRICING = {
