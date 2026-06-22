@@ -2,13 +2,15 @@ import os
 import logging
 import asyncio
 import base64
+import hashlib
 import aiosqlite
 
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import Command
-from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, InlineQueryResultArticle, InputTextMessageContent
 
 from google import genai
+from google.genai import types as genai_types
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("gemini-bot")
@@ -24,6 +26,17 @@ bot = Bot(token=TG_TOKEN)
 dp = Dispatcher()
 client = genai.Client(api_key=GEMINI_API_KEY)
 
+# --- НАСТРОЙКИ ВАЙТЛИСТА ---
+# Впиши сюда свой ник и ники друзей (БЕЗ знака @)
+ALLOWED_USERNAMES = ["NikollaiX", "твой_друг"]
+
+# Глобальный фильтр: бот будет игнорировать всех, кого нет в списке
+# Если у человека нет юзернейма, он тоже не пройдет.
+dp.message.filter(F.from_user.username.in_(ALLOWED_USERNAMES))
+dp.callback_query.filter(F.from_user.username.in_(ALLOWED_USERNAMES))
+dp.inline_query.filter(F.from_user.username.in_(ALLOWED_USERNAMES))
+# ---------------------------
+
 # key -> (model id, label показанный пользователю)
 MODELS = {
     "flash_lite": ("gemini-2.5-flash-lite", "Flash-Lite (быстро, бесплатно)"),
@@ -35,7 +48,6 @@ DEFAULT_MODEL_KEY = "flash35"
 # ориентировочная цена за 1М токенов (input, output), USD.
 PRICING = {
     "gemini-2.5-flash-lite": (0.10, 0.40),
-    "gemini-3-flash": (0.50, 3.00),
     "gemini-3.5-flash": (1.50, 9.00),
     "gemini-3.1-pro": (2.00, 12.00),
 }
@@ -91,7 +103,6 @@ async def init_db():
         )
         """
     )
-    # Новая таблица для сохранения выбранной модели
     await db.execute(
         """
         CREATE TABLE IF NOT EXISTS user_settings (
@@ -231,12 +242,16 @@ async def get_usage_totals(chat_id: int):
 
 
 async def call_gemini(model_name: str, contents: list, chat_id: int, session_id: int) -> str:
-    """Общий вызов Gemini с обработкой ошибок и записью токенов/стоимости."""
+    """Общий вызов Gemini с доступом в интернет."""
     try:
-        # Используем встроенный нативный Async SDK
+        config = genai_types.GenerateContentConfig(
+            tools=[{"google_search": {}}]
+        )
+        
         resp = await client.aio.models.generate_content(
             model=model_name,
             contents=contents,
+            config=config
         )
         answer = resp.text or "(пустой ответ)"
         usage = getattr(resp, "usage_metadata", None)
@@ -258,7 +273,6 @@ async def download_telegram_file(file_id: str) -> bytes:
 
 # ---------- keyboards ----------
 
-
 def model_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -279,13 +293,12 @@ async def sessions_keyboard(chat_id: int) -> InlineKeyboardMarkup:
 
 # ---------- handlers ----------
 
-
 @dp.message(Command("start"))
 async def cmd_start(message: types.Message):
     await get_active_session(message.chat.id)
     await message.answer(
-        "Привет! Я бот на Gemini.\n\n"
-        "Понимаю текст, картинки, голосовые и документы (PDF/текст).\n\n"
+        "Привет! Я твой личный бот на Gemini.\n\n"
+        "Умею искать в интернете, понимаю текст, картинки, голосовые и документы.\n\n"
         "Команды:\n"
         "/model — выбрать модель\n"
         "/new — начать новый чат (чистая память)\n"
@@ -351,9 +364,7 @@ async def cmd_stats(message: types.Message):
         "Расход по всем твоим чатам с этим ботом:\n\n"
         f"Входных токенов: {input_tokens:,}\n"
         f"Выходных токенов: {output_tokens:,}\n"
-        f"Примерная стоимость: ${cost:.4f}\n\n"
-        "Это оценка по тарифам Google на момент написания бота — "
-        "актуальные цены могут отличаться, точные суммы смотри в Google AI Studio / Cloud Billing."
+        f"Примерная стоимость: ${cost:.4f}"
     )
 
 
@@ -500,6 +511,43 @@ async def handle_document(message: types.Message):
     answer = await call_gemini(model_name, contents, chat_id, session_id)
     await save_message(session_id, "model", answer)
     await message.answer(answer)
+
+
+@dp.inline_query()
+async def inline_handler(inline_query: types.InlineQuery):
+    text = inline_query.query.strip()
+    if not text:
+        return
+
+    # Для инлайна всегда используем дефолтную модель
+    model_name = MODELS[DEFAULT_MODEL_KEY][0]
+    
+    try:
+        config = genai_types.GenerateContentConfig(
+            tools=[{"google_search": {}}]
+        )
+        resp = await client.aio.models.generate_content(
+            model=model_name,
+            contents=text,
+            config=config
+        )
+        answer = resp.text or "(пустой ответ)"
+    except Exception as e:
+        answer = f"Ошибка: {e}"
+
+    result_id = hashlib.md5(text.encode()).hexdigest()
+    
+    item = InlineQueryResultArticle(
+        id=result_id,
+        title="Отправить запрос Gemini",
+        description=answer[:50] + "...",
+        input_message_content=InputTextMessageContent(
+            message_text=f"**Запрос:** {text}\n\n**Gemini:** {answer}",
+            parse_mode="Markdown"
+        )
+    )
+    
+    await inline_query.answer([item], cache_time=0)
 
 
 @dp.message()
