@@ -109,6 +109,14 @@ async def init_db():
         )
         """
     )
+    await db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_search_settings (
+            chat_id INTEGER PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
     await db.commit()
 
 
@@ -126,6 +134,22 @@ async def set_user_model(chat_id: int, model_key: str) -> None:
     await db.execute(
         "INSERT OR REPLACE INTO user_settings (chat_id, model_key) VALUES (?, ?)",
         (chat_id, model_key),
+    )
+    await db.commit()
+
+
+async def get_search_enabled(chat_id: int) -> bool:
+    async with db.execute(
+        "SELECT enabled FROM user_search_settings WHERE chat_id=?", (chat_id,)
+    ) as cursor:
+        row = await cursor.fetchone()
+        return bool(row[0]) if row else False
+
+
+async def set_search_enabled(chat_id: int, enabled: bool) -> None:
+    await db.execute(
+        "INSERT OR REPLACE INTO user_search_settings (chat_id, enabled) VALUES (?, ?)",
+        (chat_id, int(enabled)),
     )
     await db.commit()
 
@@ -239,17 +263,19 @@ async def get_usage_totals(chat_id: int):
         return await cursor.fetchone()
 
 
-async def call_gemini(model_name: str, contents: list, chat_id: int, session_id: int) -> str:
-    """Общий вызов Gemini с доступом в интернет."""
+async def call_gemini(model_name: str, contents: list, chat_id: int, session_id: int, use_search: bool = False) -> str:
+    """Общий вызов Gemini. Поиск в интернете — опционально (своя, урезанная квота)."""
     try:
-        config = genai_types.GenerateContentConfig(
-            tools=[{"google_search": {}}]
-        )
-        
+        config = None
+        if use_search:
+            config = genai_types.GenerateContentConfig(
+                tools=[{"google_search": {}}]
+            )
+
         resp = await client.aio.models.generate_content(
             model=model_name,
             contents=contents,
-            config=config
+            config=config,
         )
         answer = resp.text or "(пустой ответ)"
         usage = getattr(resp, "usage_metadata", None)
@@ -296,15 +322,35 @@ async def cmd_start(message: types.Message):
     await get_active_session(message.chat.id)
     await message.answer(
         "Привет! Я твой личный бот на Gemini.\n\n"
-        "Умею искать в интернете, понимаю текст, картинки, голосовые и документы.\n\n"
+        "Понимаю текст, картинки, голосовые и документы.\n\n"
         "Команды:\n"
         "/model — выбрать модель\n"
+        "/search on|off — включить/выключить поиск в интернете (своя урезанная квота)\n"
         "/new — начать новый чат (чистая память)\n"
         "/sessions — список прошлых чатов\n"
         "/rename <название> — переименовать текущий чат\n"
         "/stats — расход токенов и примерная стоимость\n"
         "/export — выгрузить текущий чат в файл"
     )
+
+
+@dp.message(Command("search"))
+async def cmd_search(message: types.Message):
+    parts = message.text.split(maxsplit=1)
+    arg = parts[1].strip().lower() if len(parts) > 1 else ""
+    if arg not in ("on", "off"):
+        await message.answer("Использование: /search on — включить, /search off — выключить")
+        return
+    enabled = arg == "on"
+    await set_search_enabled(message.chat.id, enabled)
+    if enabled:
+        await message.answer(
+            "Поиск в интернете включён.\n\n"
+            "У него отдельная, очень урезанная бесплатная квота — если начнёт сыпать 429, "
+            "выключи: /search off"
+        )
+    else:
+        await message.answer("Поиск в интернете выключен.")
 
 
 @dp.message(Command("model"))
@@ -521,13 +567,9 @@ async def inline_handler(inline_query: types.InlineQuery):
     model_name = MODELS[DEFAULT_MODEL_KEY][0]
     
     try:
-        config = genai_types.GenerateContentConfig(
-            tools=[{"google_search": {}}]
-        )
         resp = await client.aio.models.generate_content(
             model=model_name,
             contents=text,
-            config=config
         )
         answer = resp.text or "(пустой ответ)"
     except Exception as e:
@@ -567,7 +609,8 @@ async def handle_msg(message: types.Message):
 
     await bot.send_chat_action(chat_id, "typing")
 
-    answer = await call_gemini(model_name, history, chat_id, session_id)
+    use_search = await get_search_enabled(chat_id)
+    answer = await call_gemini(model_name, history, chat_id, session_id, use_search=use_search)
 
     await save_message(session_id, "model", answer)
     await message.answer(answer)
