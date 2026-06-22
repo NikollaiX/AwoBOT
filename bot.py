@@ -26,15 +26,21 @@ bot = Bot(token=TG_TOKEN)
 dp = Dispatcher()
 client = genai.Client(api_key=GEMINI_API_KEY)
 
-# --- НАСТРОЙКИ ВАЙТЛИСТА ---
-# Впиши сюда свой ник и ники друзей (БЕЗ знака @)
+# --- НАСТРОЙКИ ВАЙТЛИСТА (Улучшенный по никам) ---
+# Пиши ники как угодно, код сам всё приведет к нижнему регистру
 ALLOWED_USERNAMES = ["KolyaXX", "Kristy182", "kristy_py"]
+ALLOWED_LOWER = [name.lower() for name in ALLOWED_USERNAMES]
 
-# Глобальный фильтр: бот будет игнорировать всех, кого нет в списке
-# Если у человека нет юзернейма, он тоже не пройдет.
-dp.message.filter(F.from_user.username.in_(ALLOWED_USERNAMES))
-dp.callback_query.filter(F.from_user.username.in_(ALLOWED_USERNAMES))
-dp.inline_query.filter(F.from_user.username.in_(ALLOWED_USERNAMES))
+def is_allowed(user: types.User) -> bool:
+    # Если пользователя нет или у него вообще не задан @username — блокируем
+    if not user or not user.username:
+        return False
+    # Проверяем ник в нижнем регистре
+    return user.username.lower() in ALLOWED_LOWER
+
+dp.message.filter(lambda msg: is_allowed(msg.from_user))
+dp.callback_query.filter(lambda call: is_allowed(call.from_user))
+dp.inline_query.filter(lambda query: is_allowed(query.from_user))
 # ---------------------------
 
 # key -> (model id, label показанный пользователю)
